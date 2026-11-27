@@ -1,0 +1,18 @@
+# Disk Rewind
+
+Where did my disk space go? Disk Rewind highlights what grew on your Windows drive.
+Scan today, then scan again. The disk says it had a byte to eat.
+
+## Run
+
+With the .NET 8 SDK on Windows, run this from the project directory.
+
+```powershell
+dotnet run -c Release
+```
+
+Choose **Scan now** to save a baseline, then scan again after a download, update, or other disk activity. Double-click a result to reveal it in Explorer. Closing the window leaves Disk Rewind in the tray, where it scans hourly while running. Use **Exit** from the tray menu to quit.
+
+Disk Rewind scans the Windows system drive on NTFS and compares the two latest snapshots. The Files tab shows the largest individual increases. The Folders tab groups net changes by each file's direct parent folder. Scan history stays in `%LOCALAPPDATA%\DiskRewind`.
+
+The scanner reads allocated sizes and file IDs in batches from directory handles. It counts hard links once and skips reparse points. Drive free space also includes allocations outside the scanner's coverage, so the report shows the difference as **Unattributed**.

@@ -1,0 +1,217 @@
+using System.Diagnostics;
+
+namespace DiskRewind;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
+    {
+        using var instance = new Mutex(true, @"Local\DiskRewind", out bool firstInstance);
+        if (!firstInstance)
+        {
+            MessageBox.Show("Disk Rewind is already running. Open it from the system tray.", "Disk Rewind");
+            return;
+        }
+
+        ApplicationConfiguration.Initialize();
+        string root = Path.GetPathRoot(Environment.SystemDirectory)!;
+        string directory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskRewind");
+        Application.Run(new RewindWindow(root, new History(directory)));
+    }
+}
+
+internal sealed class RewindWindow : Form
+{
+    private readonly string _root;
+    private readonly History _history;
+    private readonly Label _summary = new() { AutoSize = true, Font = new Font("Segoe UI", 16) };
+    private readonly Label _details = new() { AutoSize = true };
+    private readonly Button _scan = new() { Text = "Scan now", AutoSize = true };
+    private readonly Button _open = new() { Text = "Open in Explorer", AutoSize = true };
+    private readonly ListView _files = MakeList();
+    private readonly ListView _folders = MakeList();
+    private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 3600000 };
+    private readonly NotifyIcon _tray;
+    private readonly ContextMenuStrip _menu = new();
+    private bool _busy;
+    private bool _exit;
+
+    public RewindWindow(string root, History history)
+    {
+        _root = root;
+        _history = history;
+        Text = "Disk Rewind";
+        Font = new Font("Segoe UI", 10);
+        MinimumSize = new Size(560, 340);
+        ClientSize = new Size(800, 465);
+        StartPosition = FormStartPosition.CenterScreen;
+        Icon = SystemIcons.Application;
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 4
+        };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _details.Margin = new Padding(3, 6, 3, 12);
+        layout.Controls.Add(_summary, 0, 0);
+        layout.Controls.Add(_details, 0, 1);
+        AddTab("Files", _files);
+        AddTab("Folders", _folders);
+        layout.Controls.Add(_tabs, 0, 2);
+        var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        actions.Controls.AddRange([_scan, _open]);
+        layout.Controls.Add(actions, 0, 3);
+        Controls.Add(layout);
+
+        _open.Enabled = false;
+        _scan.Click += async (_, _) => await RefreshReport(scan: true);
+        _open.Click += (_, _) => OpenSelection();
+        _tabs.SelectedIndexChanged += (_, _) => UpdateOpenButton();
+        _timer.Tick += async (_, _) => await RefreshReport(scan: true);
+        _menu.Items.Add("Open Disk Rewind", null, (_, _) => RestoreWindow());
+        _menu.Items.Add("Exit", null, (_, _) => { _exit = true; Close(); });
+        _tray = new NotifyIcon { Icon = Icon, Text = "Disk Rewind", Visible = true, ContextMenuStrip = _menu };
+        _tray.DoubleClick += (_, _) => RestoreWindow();
+        Shown += async (_, _) => await RefreshReport(scan: false);
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) Hide(); };
+        FormClosing += (_, e) =>
+        {
+            if (_exit || e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            Hide();
+        };
+        FormClosed += (_, _) =>
+        {
+            _tray.Dispose();
+            _menu.Dispose();
+            _timer.Dispose();
+        };
+    }
+
+    private void AddTab(string title, ListView list)
+    {
+        var tab = new TabPage(title);
+        tab.Controls.Add(list);
+        _tabs.TabPages.Add(tab);
+        list.SelectedIndexChanged += (_, _) => UpdateOpenButton();
+        list.DoubleClick += (_, _) => OpenSelection();
+    }
+
+    private static ListView MakeList()
+    {
+        var list = new ListView
+        {
+            Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false
+        };
+        list.Columns.Add("Growth", 108);
+        list.Columns.Add("Path", 620);
+        return list;
+    }
+
+    private async Task RefreshReport(bool scan)
+    {
+        if (_busy) return;
+        _busy = true;
+        _scan.Enabled = false;
+        _details.Text = scan ? $"Scanning {_root}…" : "Reading scan history…";
+        _timer.Stop();
+        try
+        {
+            var report = await Task.Run(() => scan ? _history.Scan(_root) : _history.Read());
+            if (report.Since is { } since)
+            {
+                long free = report.FreeChange;
+                _summary.Text = free == 0
+                    ? $"{_root} free space held steady"
+                    : $"{_root} {(free < 0 ? "lost" : "gained")} {SizeText(Math.Abs(free))} of free space";
+                long unexplained = -free - report.TrackedGrowth;
+                _details.Text = $"Since {since.ToLocalTime():MMM d, h:mm tt}  ·  " +
+                    $"Tracked usage {SignedSize(report.TrackedGrowth)}  ·  Unattributed {SignedSize(unexplained)}";
+            }
+            else
+            {
+                _summary.Text = $"Track free space on {_root}";
+                _details.Text = scan
+                    ? "Baseline saved. Scan again after something changes."
+                    : "Choose Scan now to save a baseline.";
+            }
+            if (report.Unreadable > 0)
+                _details.Text += $"  ·  {report.Unreadable:N0} unreadable folders";
+            Fill(_files, report.Files);
+            Fill(_folders, report.Folders);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            _summary.Text = "Could not read the disk report";
+            _details.Text = error.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _scan.Enabled = true;
+            _timer.Start();
+        }
+    }
+
+    private static void Fill(ListView list, Change[] changes)
+    {
+        list.BeginUpdate();
+        list.Items.Clear();
+        foreach (var change in changes)
+            list.Items.Add(new ListViewItem([SignedSize(change.Bytes), change.Path]) { Tag = change.Path });
+        list.EndUpdate();
+    }
+
+    private ListView ActiveList => _tabs.SelectedIndex == 0 ? _files : _folders;
+    private void UpdateOpenButton() => _open.Enabled = ActiveList.SelectedItems.Count > 0;
+
+    private void OpenSelection()
+    {
+        if (ActiveList.SelectedItems.Count == 0) return;
+        string path = (string)ActiveList.SelectedItems[0].Tag!;
+        if (!File.Exists(path) && !Directory.Exists(path))
+        {
+            _details.Text = "This path has moved or been removed since the scan.";
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe",
+                Directory.Exists(path) ? $"\"{path}\"" : $"/select,\"{path}\"") { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            _details.Text = error.Message;
+        }
+    }
+
+    private void RestoreWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private static string SignedSize(long bytes) => (bytes >= 0 ? "+" : "−") + SizeText(Math.Abs(bytes));
+
+    private static string SizeText(long bytes)
+    {
+        string[] units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return $"{value:0.##} {units[unit]}";
+    }
+}
