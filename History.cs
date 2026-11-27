@@ -4,7 +4,7 @@ internal readonly record struct Change(string Path, long Bytes);
 internal sealed record Report(DateTimeOffset? Since, long FreeChange, long TrackedGrowth,
     int Unreadable, Change[] Files, Change[] Folders);
 
-internal sealed class History(string directory)
+internal sealed class History(string directory, string? excludedDirectory = null)
 {
     private const int Format = 1;
     private const int ResultLimit = 100;
@@ -23,7 +23,7 @@ internal sealed class History(string directory)
     public Report Scan(string root)
     {
         var previous = Load(_latest);
-        var current = Scanner.Scan(root, directory);
+        var current = Scanner.Scan(root, excludedDirectory ?? directory);
         var report = Compare(previous, current);
         Directory.CreateDirectory(directory);
         Save(current);

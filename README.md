@@ -11,8 +11,8 @@ With the .NET 8 SDK on Windows, run this from the project directory.
 dotnet run -c Release
 ```
 
-Choose **Scan now** to save a baseline, then scan again after a download, update, or other disk activity. Double-click a result to reveal it in Explorer. Closing the window leaves Disk Rewind in the tray, where it scans hourly while running. Use **Exit** from the tray menu to quit.
+Choose a **Drive**, then click **Scan now** to save a baseline. Scan again after a download, update, or other disk activity. Double-click a result to reveal it in Explorer. Closing the window leaves Disk Rewind in the tray, where it scans the selected drive hourly. Use **Exit** from the tray menu to quit.
 
-Disk Rewind scans the Windows system drive on NTFS and compares the two latest snapshots. The Files tab shows the largest individual increases. The Folders tab groups net changes by each file's direct parent folder. Scan history stays in `%LOCALAPPDATA%\DiskRewind`.
+Disk Rewind starts on the Windows system drive and can scan other local NTFS drives. Each drive keeps its own two latest snapshots. The Files tab shows the largest individual increases. The Folders tab groups net changes by each file's direct parent folder. Scan history stays in `%LOCALAPPDATA%\DiskRewind`.
 
 The scanner reads allocated sizes and file IDs in batches from directory handles. It counts hard links once and skips reparse points. Drive free space also includes allocations outside the scanner's coverage, so the report shows the difference as **Unattributed**.

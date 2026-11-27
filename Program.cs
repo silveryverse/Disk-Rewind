@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
 
 namespace DiskRewind;
 
@@ -18,14 +21,18 @@ internal static class Program
         string root = Path.GetPathRoot(Environment.SystemDirectory)!;
         string directory = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DiskRewind");
-        Application.Run(new RewindWindow(root, new History(directory)));
+        Application.Run(new RewindWindow(root, directory));
     }
 }
 
 internal sealed class RewindWindow : Form
 {
-    private readonly string _root;
-    private readonly History _history;
+    private readonly string _systemRoot;
+    private readonly string _dataDirectory;
+    private readonly ComboBox _drive = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, AccessibleName = "Drive"
+    };
     private readonly Label _summary = new() { AutoSize = true, Font = new Font("Segoe UI", 16) };
     private readonly Label _details = new() { AutoSize = true };
     private readonly Button _scan = new() { Text = "Scan now", AutoSize = true };
@@ -39,10 +46,10 @@ internal sealed class RewindWindow : Form
     private bool _busy;
     private bool _exit;
 
-    public RewindWindow(string root, History history)
+    public RewindWindow(string systemRoot, string dataDirectory)
     {
-        _root = root;
-        _history = history;
+        _systemRoot = systemRoot;
+        _dataDirectory = dataDirectory;
         Text = "Disk Rewind";
         Font = new Font("Segoe UI", 10);
         MinimumSize = new Size(560, 340);
@@ -65,12 +72,21 @@ internal sealed class RewindWindow : Form
         AddTab("Folders", _folders);
         layout.Controls.Add(_tabs, 0, 2);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
-        actions.Controls.AddRange([_scan, _open]);
+        var driveLabel = new Label { Text = "Drive", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
+        RefreshDrives(systemRoot);
+        actions.Controls.AddRange([driveLabel, _drive, _scan, _open]);
         layout.Controls.Add(actions, 0, 3);
         Controls.Add(layout);
 
         _open.Enabled = false;
         _scan.Click += async (_, _) => await RefreshReport(scan: true);
+        _drive.DropDown += (_, _) => RefreshDrives((string)_drive.SelectedItem!);
+        _drive.SelectionChangeCommitted += async (_, _) =>
+        {
+            Fill(_files, []);
+            Fill(_folders, []);
+            await RefreshReport(scan: false);
+        };
         _open.Click += (_, _) => OpenSelection();
         _tabs.SelectedIndexChanged += (_, _) => UpdateOpenButton();
         _timer.Tick += async (_, _) => await RefreshReport(scan: true);
@@ -114,29 +130,84 @@ internal sealed class RewindWindow : Form
         return list;
     }
 
+    private void RefreshDrives(string selected)
+    {
+        string[] roots = DriveInfo.GetDrives()
+            .Where(IsScannable)
+            .Select(drive => drive.Name)
+            .Append(_systemRoot)
+            .Append(selected)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (_drive.Items.Cast<string>().SequenceEqual(roots)) return;
+        _drive.Items.Clear();
+        _drive.Items.AddRange(roots);
+        _drive.SelectedItem = selected;
+    }
+
+    private static bool IsScannable(DriveInfo drive)
+    {
+        try
+        {
+            return drive.DriveType is DriveType.Fixed or DriveType.Removable && drive.IsReady &&
+                string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private History HistoryFor(string root)
+    {
+        // Preserve the system drive's original snapshot location.
+        if (string.Equals(root, _systemRoot, StringComparison.OrdinalIgnoreCase))
+            return new History(_dataDirectory);
+
+        var volumeName = new StringBuilder(50);
+        if (!GetVolumeNameForVolumeMountPoint(root, volumeName, volumeName.Capacity))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        string volumePath = volumeName.ToString();
+        int idStart = volumePath.IndexOf('{');
+        var volumeId = Guid.Parse(volumePath.AsSpan(idStart, 38));
+        string directory = Path.Combine(_dataDirectory, "Drives", volumeId.ToString("N"), root[..1]);
+        return new History(directory, _dataDirectory);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumeNameForVolumeMountPointW",
+        CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string mountPoint, StringBuilder volumeName,
+        int capacity);
+
     private async Task RefreshReport(bool scan)
     {
         if (_busy) return;
+        string root = (string)_drive.SelectedItem!;
         _busy = true;
         _scan.Enabled = false;
-        _details.Text = scan ? $"Scanning {_root}…" : "Reading scan history…";
+        _drive.Enabled = false;
+        _details.Text = scan ? $"Scanning {root}…" : $"Reading scan history for {root}…";
         _timer.Stop();
         try
         {
-            var report = await Task.Run(() => scan ? _history.Scan(_root) : _history.Read());
+            var report = await Task.Run(() =>
+            {
+                var history = HistoryFor(root);
+                return scan ? history.Scan(root) : history.Read();
+            });
             if (report.Since is { } since)
             {
                 long free = report.FreeChange;
                 _summary.Text = free == 0
-                    ? $"{_root} free space held steady"
-                    : $"{_root} {(free < 0 ? "lost" : "gained")} {SizeText(Math.Abs(free))} of free space";
+                    ? $"{root} free space held steady"
+                    : $"{root} {(free < 0 ? "lost" : "gained")} {SizeText(Math.Abs(free))} of free space";
                 long unexplained = -free - report.TrackedGrowth;
                 _details.Text = $"Since {since.ToLocalTime():MMM d, h:mm tt}  ·  " +
                     $"Tracked usage {SignedSize(report.TrackedGrowth)}  ·  Unattributed {SignedSize(unexplained)}";
             }
             else
             {
-                _summary.Text = $"Track free space on {_root}";
+                _summary.Text = $"Track free space on {root}";
                 _details.Text = scan
                     ? "Baseline saved. Scan again after something changes."
                     : "Choose Scan now to save a baseline.";
@@ -156,6 +227,7 @@ internal sealed class RewindWindow : Form
         {
             _busy = false;
             _scan.Enabled = true;
+            _drive.Enabled = true;
             _timer.Start();
         }
     }
