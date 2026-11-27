@@ -1,37 +1,83 @@
+using System.Text.Json;
+
 namespace DiskRewind;
 
 internal readonly record struct Change(string Path, long Bytes);
 internal sealed record Report(DateTimeOffset? Since, long FreeChange, long TrackedGrowth,
     int Unreadable, Change[] Files, Change[] Folders);
+internal sealed record ScanPoint(DateTimeOffset Time, long FreeBytes, Report? Report);
 
 internal sealed class History(string directory, string? excludedDirectory = null)
 {
     private const int Format = 1;
     private const int ResultLimit = 100;
+    private const int PointLimit = 48;
     private readonly string _latest = Path.Combine(directory, "latest.dat");
     private readonly string _previous = Path.Combine(directory, "previous.dat");
     private readonly string _temporary = Path.Combine(directory, "scan.tmp");
+    private readonly string _timeline = Path.Combine(directory, "timeline.json");
 
-    public Report Read()
+    public ScanPoint[] Read()
     {
-        var current = Load(_latest);
-        return current is null
-            ? new Report(null, 0, 0, 0, [], [])
-            : Compare(Load(_previous), current);
+        var latestTime = ReadTime(_latest);
+        return latestTime is null ? [] : LoadTimeline(latestTime.Value);
     }
 
-    public Report Scan(string root)
+    public ScanPoint[] Scan(string root)
     {
         var previous = Load(_latest);
+        var points = previous is null ? [] : LoadTimeline(previous.Time, previous);
         var current = Scanner.Scan(root, excludedDirectory ?? directory);
         var report = Compare(previous, current);
+        points = points.Append(new ScanPoint(current.Time, current.FreeBytes, report))
+            .TakeLast(PointLimit).ToArray();
         Directory.CreateDirectory(directory);
         Save(current);
+        string stagedTimeline = _timeline + ".tmp";
+        using (var stream = File.Create(stagedTimeline))
+            JsonSerializer.Serialize(stream, points);
+        // Readers ignore a staged scan point until its snapshot is in place.
+        File.Move(stagedTimeline, _timeline, overwrite: true);
         if (previous is null)
             File.Move(_temporary, _latest, overwrite: true);
         else
             File.Replace(_temporary, _latest, _previous);
-        return report;
+        return points;
+    }
+
+    private ScanPoint[] LoadTimeline(DateTimeOffset latestTime, Snapshot? current = null)
+    {
+        ScanPoint[] points = [];
+        try
+        {
+            if (File.Exists(_timeline))
+            {
+                using var stream = File.OpenRead(_timeline);
+                points = JsonSerializer.Deserialize<ScanPoint[]>(stream) ?? [];
+            }
+        }
+        catch (JsonException)
+        {
+            // The current comparison can still be rebuilt from the snapshots.
+        }
+        int committed = Array.FindLastIndex(points, point => point?.Time == latestTime);
+        if (committed >= 0) return points.Take(committed + 1).ToArray();
+
+        // Seed the chart from the two snapshots created by earlier versions.
+        current ??= Load(_latest)!;
+        var previous = Load(_previous);
+        var latest = new ScanPoint(current.Time, current.FreeBytes, Compare(previous, current));
+        return previous is null
+            ? [latest]
+            : [new ScanPoint(previous.Time, previous.FreeBytes, null), latest];
+    }
+
+    private static DateTimeOffset? ReadTime(string path)
+    {
+        if (!File.Exists(path)) return null;
+        using var reader = new BinaryReader(File.OpenRead(path));
+        if (reader.ReadInt32() != Format) throw new InvalidDataException("Unknown snapshot format.");
+        return new DateTimeOffset(reader.ReadInt64(), TimeSpan.Zero);
     }
 
     private static Report Compare(Snapshot? previous, Snapshot current)

@@ -39,6 +39,7 @@ internal sealed class RewindWindow : Form
     private readonly Button _open = new() { Text = "Open in Explorer", AutoSize = true };
     private readonly ListView _files = MakeList();
     private readonly ListView _folders = MakeList();
+    private readonly FreeSpaceChart _chart = new() { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 8) };
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 3600000 };
     private readonly NotifyIcon _tray;
@@ -52,37 +53,41 @@ internal sealed class RewindWindow : Form
         _dataDirectory = dataDirectory;
         Text = "Disk Rewind";
         Font = new Font("Segoe UI", 10);
-        MinimumSize = new Size(560, 340);
-        ClientSize = new Size(800, 465);
+        MinimumSize = new Size(560, 440);
+        ClientSize = new Size(800, 585);
         StartPosition = FormStartPosition.CenterScreen;
         Icon = SystemIcons.Application;
 
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 4
+            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 5
         };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 145));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _details.Margin = new Padding(3, 6, 3, 12);
         layout.Controls.Add(_summary, 0, 0);
         layout.Controls.Add(_details, 0, 1);
+        layout.Controls.Add(_chart, 0, 2);
         AddTab("Files", _files);
         AddTab("Folders", _folders);
-        layout.Controls.Add(_tabs, 0, 2);
+        layout.Controls.Add(_tabs, 0, 3);
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var driveLabel = new Label { Text = "Drive", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
         RefreshDrives(systemRoot);
         actions.Controls.AddRange([driveLabel, _drive, _scan, _open]);
-        layout.Controls.Add(actions, 0, 3);
+        layout.Controls.Add(actions, 0, 4);
         Controls.Add(layout);
 
         _open.Enabled = false;
+        _chart.ScanSelected += point => ShowReport((string)_drive.SelectedItem!, point);
         _scan.Click += async (_, _) => await RefreshReport(scan: true);
         _drive.DropDown += (_, _) => RefreshDrives((string)_drive.SelectedItem!);
         _drive.SelectionChangeCommitted += async (_, _) =>
         {
+            _chart.ShowScans([]);
             Fill(_files, []);
             Fill(_folders, []);
             await RefreshReport(scan: false);
@@ -186,36 +191,18 @@ internal sealed class RewindWindow : Form
         _busy = true;
         _scan.Enabled = false;
         _drive.Enabled = false;
+        _chart.Enabled = false;
         _details.Text = scan ? $"Scanning {root}…" : $"Reading scan history for {root}…";
         _timer.Stop();
         try
         {
-            var report = await Task.Run(() =>
+            var points = await Task.Run(() =>
             {
                 var history = HistoryFor(root);
                 return scan ? history.Scan(root) : history.Read();
             });
-            if (report.Since is { } since)
-            {
-                long free = report.FreeChange;
-                _summary.Text = free == 0
-                    ? $"{root} free space held steady"
-                    : $"{root} {(free < 0 ? "lost" : "gained")} {SizeText(Math.Abs(free))} of free space";
-                long unexplained = -free - report.TrackedGrowth;
-                _details.Text = $"Since {since.ToLocalTime():MMM d, h:mm tt}  ·  " +
-                    $"Tracked usage {SignedSize(report.TrackedGrowth)}  ·  Unattributed {SignedSize(unexplained)}";
-            }
-            else
-            {
-                _summary.Text = $"Track free space on {root}";
-                _details.Text = scan
-                    ? "Baseline saved. Scan again after something changes."
-                    : "Choose Scan now to save a baseline.";
-            }
-            if (report.Unreadable > 0)
-                _details.Text += $"  ·  {report.Unreadable:N0} unreadable folders";
-            Fill(_files, report.Files);
-            Fill(_folders, report.Folders);
+            _chart.ShowScans(points);
+            if (points.Length == 0) ShowReport(root, null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
             System.ComponentModel.Win32Exception or NotSupportedException)
@@ -228,8 +215,35 @@ internal sealed class RewindWindow : Form
             _busy = false;
             _scan.Enabled = true;
             _drive.Enabled = true;
+            _chart.Enabled = true;
             _timer.Start();
         }
+    }
+
+    private void ShowReport(string root, ScanPoint? point)
+    {
+        var report = point?.Report;
+        if (report?.Since is { } since)
+        {
+            long free = report.FreeChange;
+            _summary.Text = free == 0
+                ? $"{root} free space held steady"
+                : $"{root} {(free < 0 ? "lost" : "gained")} {SizeText(Math.Abs(free))} of free space";
+            long unexplained = -free - report.TrackedGrowth;
+            _details.Text = $"Since {since.ToLocalTime():MMM d, h:mm tt}  ·  " +
+                $"Tracked usage {SignedSize(report.TrackedGrowth)}  ·  Unattributed {SignedSize(unexplained)}";
+        }
+        else
+        {
+            _summary.Text = $"Track free space on {root}";
+            _details.Text = point is null
+                ? "Choose Scan now to save a baseline."
+                : "Baseline scan. Choose a later point to see what changed.";
+        }
+        if (report?.Unreadable > 0)
+            _details.Text += $"  ·  {report.Unreadable:N0} unreadable folders";
+        Fill(_files, report?.Files ?? []);
+        Fill(_folders, report?.Folders ?? []);
     }
 
     private static void Fill(ListView list, Change[] changes)
@@ -274,7 +288,7 @@ internal sealed class RewindWindow : Form
 
     private static string SignedSize(long bytes) => (bytes >= 0 ? "+" : "−") + SizeText(Math.Abs(bytes));
 
-    private static string SizeText(long bytes)
+    internal static string SizeText(long bytes)
     {
         string[] units = ["B", "KiB", "MiB", "GiB", "TiB"];
         double value = bytes;
