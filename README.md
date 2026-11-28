@@ -19,4 +19,10 @@ Disk Rewind starts on the Windows system drive and can scan other local NTFS dri
 
 The free-space chart keeps up to 48 recent scans per drive. Click a point to see which files and folders grew between that scan and the previous one. Use the left and right arrow keys to move between scans when the chart has focus.
 
+Select a file or folder in the latest scan and choose **Move to Recycle Bin**. Check the full path in the confirmation. Moving a folder includes everything inside it. Space stays in use while the item is in the Recycle Bin.
+
 The scanner reads allocated sizes and file IDs in batches from directory handles. It counts hard links once and skips reparse points. Drive free space also includes allocations outside the scanner's coverage, so the report shows the difference as **Unattributed**.
+
+## License
+
+Disk Rewind is free for personal and other noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Contributions are welcome. Contact [silveryverse](https://github.com/silveryverse) for a separate commercial license.

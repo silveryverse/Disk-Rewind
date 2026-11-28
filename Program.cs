@@ -37,6 +37,7 @@ internal sealed class RewindWindow : Form
     private readonly Label _details = new() { AutoSize = true };
     private readonly Button _scan = new() { Text = "Scan now", AutoSize = true };
     private readonly Button _open = new() { Text = "Open in Explorer", AutoSize = true };
+    private readonly Button _recycle = new() { Text = "Move to Recycle Bin", AutoSize = true, Enabled = false };
     private readonly ListView _files = MakeList();
     private readonly ListView _folders = MakeList();
     private readonly FreeSpaceChart _chart = new() { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 3, 8) };
@@ -77,7 +78,7 @@ internal sealed class RewindWindow : Form
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var driveLabel = new Label { Text = "Drive", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
         RefreshDrives(systemRoot);
-        actions.Controls.AddRange([driveLabel, _drive, _scan, _open]);
+        actions.Controls.AddRange([driveLabel, _drive, _scan, _open, _recycle]);
         layout.Controls.Add(actions, 0, 4);
         Controls.Add(layout);
 
@@ -93,6 +94,7 @@ internal sealed class RewindWindow : Form
             await RefreshReport(scan: false);
         };
         _open.Click += (_, _) => OpenSelection();
+        _recycle.Click += (_, _) => RecycleSelection();
         _tabs.SelectedIndexChanged += (_, _) => UpdateOpenButton();
         _timer.Tick += async (_, _) => await RefreshReport(scan: true);
         _menu.Items.Add("Open Disk Rewind", null, (_, _) => RestoreWindow());
@@ -192,6 +194,7 @@ internal sealed class RewindWindow : Form
         _scan.Enabled = false;
         _drive.Enabled = false;
         _chart.Enabled = false;
+        UpdateOpenButton();
         _details.Text = scan ? $"Scanning {root}…" : $"Reading scan history for {root}…";
         _timer.Stop();
         try
@@ -216,6 +219,7 @@ internal sealed class RewindWindow : Form
             _scan.Enabled = true;
             _drive.Enabled = true;
             _chart.Enabled = true;
+            UpdateOpenButton();
             _timer.Start();
         }
     }
@@ -256,7 +260,68 @@ internal sealed class RewindWindow : Form
     }
 
     private ListView ActiveList => _tabs.SelectedIndex == 0 ? _files : _folders;
-    private void UpdateOpenButton() => _open.Enabled = ActiveList.SelectedItems.Count > 0;
+    private void UpdateOpenButton()
+    {
+        bool selected = ActiveList.SelectedItems.Count == 1;
+        _open.Enabled = selected;
+        _recycle.Enabled = selected && !_busy && _chart.IsLatestSelected;
+    }
+
+    private void RecycleSelection()
+    {
+        if (_busy || !_chart.IsLatestSelected || ActiveList.SelectedItems.Count != 1) return;
+        var row = ActiveList.SelectedItems[0];
+        string path = (string)row.Tag!;
+        bool folder = ActiveList == _folders;
+        _timer.Stop();
+        try
+        {
+            string question = folder
+                ? "Move this entire folder and everything in it to the Recycle Bin?"
+                : "Move this file to the Recycle Bin?";
+            var answer = MessageBox.Show(this, question + "\n\n" + path, "Disk Rewind",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+
+            var attributes = File.GetAttributes(path);
+            if (attributes.HasFlag(FileAttributes.Directory) != folder ||
+                attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("The selected path changed type or now points to a link.");
+            for (var parent = Directory.GetParent(path); parent is not null; parent = parent.Parent)
+            {
+                if (File.GetAttributes(parent.FullName).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("A parent folder now points to a link.");
+            }
+            if (folder && Path.GetPathRoot(path) == path)
+                throw new IOException("A drive root cannot be moved to the Recycle Bin.");
+            if (!RecycleBin.Move(path, Handle)) return;
+            if (File.Exists(path) || Directory.Exists(path))
+                throw new IOException("Windows left the selected path in place.");
+
+            foreach (var list in new[] { _files, _folders })
+            {
+                foreach (var item in list.Items.Cast<ListViewItem>().ToArray())
+                {
+                    string itemPath = (string)item.Tag!;
+                    if (string.Equals(path, itemPath, StringComparison.Ordinal) ||
+                        (folder && itemPath.StartsWith(Path.TrimEndingDirectorySeparator(path) + "\\",
+                            StringComparison.Ordinal)))
+                        item.Remove();
+                }
+            }
+            _details.Text = "Moved to the Recycle Bin. Run a new scan to refresh the report.";
+            UpdateOpenButton();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+        {
+            MessageBox.Show(this, error.Message, "Could not move the selected item",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _timer.Start();
+        }
+    }
 
     private void OpenSelection()
     {

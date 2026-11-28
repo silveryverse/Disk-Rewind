@@ -7,6 +7,7 @@ internal sealed class FreeSpaceChart : Control
     private ScanPoint[] _scans = [];
     private int _selected = -1;
     public event Action<ScanPoint>? ScanSelected;
+    public bool IsLatestSelected => _selected >= 0 && _selected == _scans.Length - 1;
 
     public FreeSpaceChart()
     {
