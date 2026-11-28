@@ -3,7 +3,7 @@
 Where did my disk space go? Disk Rewind highlights what grew on your Windows drive.
 Scan today, then scan again. The disk says it had a byte to eat.
 
-![Disk Rewind’s free-space chart showing an 11 GiB drop and the files that grew in a sample scan](docs/disk-rewind-chart.jpg)
+![Disk Rewind showing a sample free-space drop, the files that grew, and the Move to Recycle Bin button](docs/disk-rewind-v0.2.1.jpg)
 
 ## Run
 
