@@ -26,7 +26,3 @@ The scanner reads allocated sizes and file IDs in batches from directory handles
 ## License
 
 Disk Rewind is free for personal and other noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Contributions are welcome. Contact [silveryverse](https://github.com/silveryverse) for a separate commercial license.
-
-## Support Disk Rewind
-
-If Disk Rewind helped you find your missing disk space, you can [buy me a coffee](https://buymeacoffee.com/silveryverse). Thanks for trying it!

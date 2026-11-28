@@ -78,7 +78,23 @@ internal sealed class RewindWindow : Form
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         var driveLabel = new Label { Text = "Drive", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
         RefreshDrives(systemRoot);
-        actions.Controls.AddRange([driveLabel, _drive, _scan, _open, _recycle]);
+        var coffee = new Button { Text = "Buy me a coffee", AutoSize = true };
+        coffee.Click += (_, _) =>
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("https://buymeacoffee.com/silveryverse")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch (Win32Exception error)
+            {
+                MessageBox.Show(this, error.Message, "Could not open the support page",
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        actions.Controls.AddRange([driveLabel, _drive, _scan, _open, _recycle, coffee]);
         layout.Controls.Add(actions, 0, 4);
         Controls.Add(layout);
 
